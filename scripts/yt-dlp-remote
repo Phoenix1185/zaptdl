@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run yt-dlp on a remote host and return only ZaptDL output files.
+# The YouTube cookie file is streamed over SSH stdin to yt-dlp; it is never
+# written to the remote filesystem or substituted with a stale remote cookie.
+set -u
+
+CONFIG_FILE="${ZAPTDL_YT_REMOTE_CONFIG:-/etc/zaptdl/yt-dlp-remote.env}"
+if [[ -r "$CONFIG_FILE" ]]; then
+  # Server-local configuration contains only the remote runner endpoint/binary.
+  # shellcheck disable=SC1090
+  . "$CONFIG_FILE"
+fi
+
+REMOTE_HOST="${ZAPTDL_YT_REMOTE_HOST:-}"
+REMOTE_BIN="${ZAPTDL_YT_REMOTE_BIN:-yt-dlp}"
+COOKIE_SOURCE_PATH="${ZAPTDL_YT_COOKIE_FILE:-/home/ubuntu/zaptdl/yt.cookies.txt}"
+CONNECT_TIMEOUT="${ZAPTDL_YT_REMOTE_CONNECT_TIMEOUT:-8}"
+
+if [[ ! "$REMOTE_HOST" =~ ^[[:alnum:]_.-]+@[[:alnum:].-]+$ ]]; then
+  echo "yt-dlp-remote: configure a valid ZAPTDL_YT_REMOTE_HOST in $CONFIG_FILE" >&2
+  exit 2
+fi
+if [[ ! "$REMOTE_BIN" =~ ^[[:alnum:]_./-]+$ ]]; then
+  echo "yt-dlp-remote: invalid remote yt-dlp executable path" >&2
+  exit 2
+fi
+if [[ ! "$CONNECT_TIMEOUT" =~ ^[0-9]+$ ]]; then
+  echo "yt-dlp-remote: invalid SSH connect timeout" >&2
+  exit 2
+fi
+
+RDIR="/tmp/zrem-$$-${RANDOM}${RANDOM}"
+LARGS=()
+COOKIE_SOURCE=""
+EXPECT_OUTPUTS=0
+
+for a in "$@"; do
+  if [[ "$a" == "$COOKIE_SOURCE_PATH" ]]; then
+    COOKIE_SOURCE="$a"
+    LARGS+=(/dev/stdin)
+  elif [[ "$a" == /tmp/zapt_* ]]; then
+    LARGS+=("$RDIR/$(basename -- "$a")")
+    EXPECT_OUTPUTS=1
+  else
+    LARGS+=("$a")
+  fi
+done
+
+SSH=(ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o "ConnectTimeout=$CONNECT_TIMEOUT")
+SCP=(scp -q -o StrictHostKeyChecking=no -o BatchMode=yes -o "ConnectTimeout=$CONNECT_TIMEOUT")
+REMOTE_READY=0
+
+cleanup() {
+  if [[ "$REMOTE_READY" == 1 ]]; then
+    "${SSH[@]}" "$REMOTE_HOST" "rm -rf -- '$RDIR'" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ -n "$COOKIE_SOURCE" && ! -r "$COOKIE_SOURCE" ]]; then
+  echo "yt-dlp-remote: configured YouTube cookie file is missing or unreadable" >&2
+  exit 2
+fi
+
+"${SSH[@]}" "$REMOTE_HOST" "mkdir -m 700 -p -- '$RDIR'"
+rc=$?
+if [[ "$rc" != 0 ]]; then exit "$rc"; fi
+REMOTE_READY=1
+
+printf -v REMOTE_BIN_Q '%q' "$REMOTE_BIN"
+REMOTE_CMD="$REMOTE_BIN_Q --socket-timeout 30 ${LARGS[*]@Q}"
+if [[ -n "$COOKIE_SOURCE" ]]; then
+  "${SSH[@]}" "$REMOTE_HOST" "$REMOTE_CMD" < "$COOKIE_SOURCE"
+else
+  "${SSH[@]}" "$REMOTE_HOST" "$REMOTE_CMD"
+fi
+rc=$?
+
+if [[ "$rc" == 0 && "$EXPECT_OUTPUTS" == 1 ]]; then
+  # Only return files with the app's zapt_ prefix.
+  if ! "${SCP[@]}" "$REMOTE_HOST:$RDIR/zapt_*" /tmp/; then
+    echo "yt-dlp-remote: could not copy downloaded output back to the bot host" >&2
+    rc=1
+  fi
+fi
+exit "$rc"

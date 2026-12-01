@@ -23,6 +23,14 @@ pm2 start bot.js --name zaptdl && pm2 save
 Export cookies.txt from a logged-in YouTube browser session (extension: "Get cookies.txt LOCALLY"),
 upload it as yt.cookies.txt in the repo folder. Re-export when "Sign in to confirm" errors return.
 
+### Remote-first YouTube runner
+Install the versioned helper with `sudo install -m 0755 scripts/yt-dlp-remote /usr/local/bin/yt-dlp-remote`.
+Create `/etc/zaptdl/yt-dlp-remote.env` with `ZAPTDL_YT_REMOTE_HOST=ubuntu@<remote-host>` and
+`ZAPTDL_YT_REMOTE_BIN=/absolute/path/to/yt-dlp`; keep the actual host in server-local config, not Git.
+The helper streams the current cookie file to yt-dlp through SSH stdin, so no cookie file is stored on the
+remote host. It returns only `zapt_*` outputs and removes its temporary output directory on exit. Run
+`bash scripts/yt-dlp-remote.test.sh` to test the handoff logic.
+
 ## 2. Telegram Bot API server (box3, for 2GB uploads)
 sudo apt update && sudo apt install -y git cmake g++ libssl-dev zlib1g-dev make
 git clone --recursive https://github.com/tdlib/telegram-bot-api.git
