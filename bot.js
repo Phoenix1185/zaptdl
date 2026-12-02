@@ -842,6 +842,8 @@ function isTikTokUrl(u) {
 const LIVE = require("./live");
 async function runYtdlp(job) {
   const base = path.join(os.tmpdir(), "zapt_" + job.id);
+  const isYt = /youtube\.com|youtu\.be/.test(job.url);
+  const ytdlpBin = isYt ? "yt-dlp-remote" : "yt-dlp";
   // tiktok short links (vt/vm.tiktok.com) hide the real route; resolve one
   // before the live check so raw short LIVE urls get the capped ffmpeg
   // args. failure to resolve keeps the original url (non-live route);
@@ -857,7 +859,7 @@ async function runYtdlp(job) {
       let proc;
       let done = false;
       const finish = () => { if (!done) { done = true; resolve(); } };
-      try { proc = spawn("yt-dlp", args); } catch (e) { job.error = e.message; return resolve(); }
+      try { proc = spawn(ytdlpBin, args); } catch (e) { job.error = e.message; return resolve(); }
       job.proc = proc;
       let lastData = Date.now();
       const timer = setTimeout(() => { job.timedOut = true; killProc(proc); }, job.premium ? TIMEOUT_PREMIUM_MS : TIMEOUT_MS);
@@ -886,31 +888,9 @@ async function runYtdlp(job) {
     let stderr = "";
     let proc;
     let done = false;
-    const isYt = /youtube\.com|youtu\.be/.test(job.url);
-    // YouTube is remote-first: the local datacenter IP (AWS) is fully blocked by
-    // YouTube (HTTP 403 on the player API even with fresh cookies, verified on this
-    // host). yt-dlp-remote runs on a clean IP, so it is the primary. Local is only
-    // a fallback if the remote path fails.
-    const ytdlpBin = isYt ? "yt-dlp-remote" : "yt-dlp";
+    // Keep all YouTube requests on the configured remote runner (VBot host).
+    // Do not retry locally: that changes egress IP and defeats the intended route.
     const finish = () => { if (!done) { done = true; resolve(); } };
-    // For YouTube: remote is primary (see above); if it fails, fall back once to local
-    // before surfacing an error.
-    const tryLocalFallback = async (reason) => {
-      if (!isYt || job._ytFallbackTried) return;
-      job._ytFallbackTried = true;
-      console.error("[zapt] youtube remote failed, trying local yt-dlp job=" + job.id + " reason=" + reason);
-      job.code = 0; job.error = null; job.stderr = ""; job.timedOut = false;
-      job.progress = Math.max(job.progress || 0, 5);
-      let proc2;
-      try { proc2 = spawn("yt-dlp", args); } catch (e) { job.error = "remote yt-dlp fallback spawn failed: " + e.message; console.error("[zapt] local yt-dlp fallback spawn failed job=" + job.id); return; }
-      job.proc = proc2;
-      const timer2 = setTimeout(() => { job.timedOut = true; killProc(proc2); }, job.premium ? TIMEOUT_PREMIUM_MS : TIMEOUT_MS);
-      let last2 = Date.now();
-      const stall2 = setInterval(() => { if (Date.now() - last2 > STALL_MS) { console.error("[zapt] local fallback stalled job=" + job.id); job.timedOut = true; killProc(proc2); } }, 30000);
-      proc2.stderr.on("data", (d) => { last2 = Date.now(); stderr = (stderr + d).slice(-2000); const mm = d.toString().match(/\[download\]\s+(\d{1,3}(?:\.\d)?)%/); if (mm) job.progress = Math.min(100, Math.round(parseFloat(mm[1]))); });
-      proc2.stdout.on("data", (d) => { last2 = Date.now(); const pm = d.toString().match(/\[download\]\s+(\d{1,3}(?:\.\d)?)%/); if (pm) job.progress = Math.min(100, Math.round(parseFloat(pm[1]))); });
-      await new Promise((res2) => { proc2.on("error", (e) => { job.error = e.message; res2(); }); proc2.on("close", (code) => { clearTimeout(timer2); clearInterval(stall2); job.proc = null; job.code = code; job.stderr = stderr; res2(); }); });
-    };
     try { proc = spawn(ytdlpBin, args); } catch (e) { job.error = e.message; return resolve(); }
     job.proc = proc;
     let lastData = Date.now();
@@ -928,14 +908,7 @@ async function runYtdlp(job) {
       job.proc = null;
       job.code = code;
       job.stderr = stderr;
-      if (isYt && !job.timedOut && !job.cancelled && code !== 0) {
-        // Check if a media file actually landed despite the non-zero exit; if so, no fallback needed
-        try {
-          const tmp = os.tmpdir();
-          const mm = fs.readdirSync(tmp).filter((f) => f.startsWith("zapt_" + job.id + ".") && !/\.(part|ytdl|txt)$/.test(f));
-          if (!mm.length) await tryLocalFallback("local exit " + code);
-        } catch (e) { await tryLocalFallback("media check failed"); }
-      }
+      if (isYt && !job.timedOut && !job.cancelled && code !== 0) console.error("[zapt] youtube remote failed job=" + job.id + " exit=" + code);
       finish();
     });
     proc.stdout.on("data", (d) => {

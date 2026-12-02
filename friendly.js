@@ -1,9 +1,8 @@
 // Turns raw yt-dlp output into a short, user-safe message. Never exposes cookies/flags/URLs.
 const RULES = [
-  // Must come before the generic login rule: YouTube's block is an IP/bot check,
-  // not private or age-restricted content, and "needs a login" was misleading.
-  [/confirm you'?re not a bot|not a bot|automated queries|bot check|too many requests from your ip/i, "🤖 The platform is blocking my server IP with a bot check right now. It's not your link, so nothing you can change on your side. Try again later or send it from another platform."],
-  [/IP address is blocked|your ip.{0,30}blocked|is blocked from accessing|accessdenied/i, "🚫 This post is blocking my server IP right now, so I can't read it. Try another link, or try again later."],
+  // Keep YouTube verification distinct from private/age-restricted login errors.
+  [/confirm you'?re not a bot|not a bot|automated queries|bot check/i, "😕 The platform is asking Zapt to verify this download, so I couldn't fetch it right now. Your link may be fine. Please try again later; if it keeps happening, contact support."],
+  [/IP address is blocked|your ip.{0,30}blocked|is blocked from accessing|accessdenied/i, "🚫 The site declined Zapt's download request. Please try again later; contact support if it keeps happening."],
   [/log in for access|login required|sign in to confirm|--cookies|cookies-from-browser|authentication|private (video|account)|this video is private|members[- ]only|age[- ]restricted|not comfortable for some audiences|confirm your age|requires? (a )?login/i, "🔒 That one needs a login to view (private, age-restricted or sensitive content), so I can't grab it."],
   [/unsupported url|not a valid url|no suitable extractor/i, "🔗 That link isn't one I can download from. Send a direct link to a public video or post."],
   [/video unavailable|removed|deleted|no longer available|does not exist|not found|404|has been terminated|account.*suspended/i, "🗑️ That post looks removed or unavailable."],

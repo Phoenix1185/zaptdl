@@ -7,7 +7,7 @@ const L = {
     close: "✕ Close", cancel: "❌ Cancel", refresh: "🔄 Refresh",
     quality: "🤔 Which quality do you want?", queued: "⏳ Queued... position {p}", dl: "📥 Downloading in {q} quality...",
     prep: "📤 Preparing upload... ({s})", cancelled: "❌ Cancelled", nojob: "No download is running right now.",
-    nofile: "😭 Download failed, no file came back.", fail: "😭 Couldn't grab that one.\n{e}",
+    nofile: "😭 Download failed, no file came back.", fail: "😕 I couldn't download that just now.\n{e}",
     big: "📦 File too big for direct upload ({s}).\nTry SD quality for a smaller file.", upfail: "😭 Upload failed: {e}",
     sup_prompt: "📞 Support System\n\nYou can report an issue or contact the developer directly. Please describe your problem in detail in your next message.\n\nYour message will be sent directly to the developer, and you'll receive a reply here.",
     sup_sent: "✅ Ticket #{id} sent to the developer. You'll get a reply here.", sup_cancelled: "❌ Support request cancelled.",
