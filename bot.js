@@ -32,6 +32,23 @@ const MAX_PREMIUM_DL = caps.PREMIUM_CAP; // premium cap: 2000 MiB (Telegram loca
 const idcmd = require("./idcmd");
 const LANGS = t.languages;
 const URL_RE = /https?:\/\/[^\s<>"']+/i;
+const seenMessageUpdates = new Map();
+function isDuplicateMessage(msg) {
+  if (!msg || msg.message_id == null || !msg.chat || msg.chat.id == null) return false;
+  const key = String(msg.chat.id) + ":" + String(msg.message_id);
+  const now = Date.now();
+  const previous = seenMessageUpdates.get(key);
+  seenMessageUpdates.set(key, now);
+  if (seenMessageUpdates.size > 5000) {
+    for (const [k, at] of seenMessageUpdates) if (now - at > 10 * 60 * 1000) seenMessageUpdates.delete(k);
+  }
+  if (previous && now - previous < 10 * 60 * 1000) {
+    console.log("[zapt] duplicate Telegram update ignored chat=" + msg.chat.id + " message=" + msg.message_id);
+    return true;
+  }
+  setTimeout(() => { if (seenMessageUpdates.get(key) === now) seenMessageUpdates.delete(key); }, 10 * 60 * 1000).unref();
+  return false;
+}
 
 const ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "inline_query", "chosen_inline_result", "pre_checkout_query", "my_chat_member", "chat_member"];
 const bot = new TelegramBot(TOKEN, { polling: { params: { allowed_updates: ALLOWED_UPDATES } }, baseApiUrl: process.env.TELEGRAM_API_BASE || undefined });
@@ -681,6 +698,7 @@ bot.on("message", async (msg) => {
       fs.appendFileSync(path.join(__dirname, "emoji_harvest.log"), lines.join("\n") + "\n", "utf8");
     }
     if (!msg.from) return;
+    if (isDuplicateMessage(msg)) return;
     const text = msg.text || "";
     const m = text.match(/^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
     if (m) return command(msg, m[1].toLowerCase(), (m[2] || "").trim());
