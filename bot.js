@@ -428,6 +428,7 @@ function isPausedFor(url) { return pausedAll.v || pausedPlatforms.has(platformOf
 const bcPending = new Map();
 const supportPending = new Set(); // "chatId:userId"
 const pendingLinks = new Map(); // key -> { url, userId, chatId }
+const pendingPrompts = new Map(); // chatId:userId -> { key, url, messageId }
 const newKey = () => (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
 
 // ---------- commands ----------
@@ -661,17 +662,40 @@ async function forwardTicket(msg) {
   return api("sendMessage", chatId, T(uid, "sup_sent", { id }));
 }
 
-function askQuality(msg, url) {
+async function askQuality(msg, url) {
+  const promptKey = String(msg.chat.id) + ":" + String(msg.from.id);
+  const previous = pendingPrompts.get(promptKey);
+  if (previous) {
+    pendingLinks.delete(previous.key);
+    if (previous.messageId) quiet(bot.deleteMessage(msg.chat.id, previous.messageId));
+  }
   const key = newKey();
-  pendingLinks.set(key, { url, userId: String(msg.from.id), chatId: msg.chat.id });
-  setTimeout(() => pendingLinks.delete(key), 30 * 60 * 1000).unref();
+  const record = { key, url, userId: String(msg.from.id), chatId: msg.chat.id, messageId: null };
+  pendingLinks.set(key, record);
+  pendingPrompts.set(promptKey, record);
+  const expire = setTimeout(() => {
+    pendingLinks.delete(key);
+    if (pendingPrompts.get(promptKey) === record) pendingPrompts.delete(promptKey);
+  }, 30 * 60 * 1000);
+  expire.unref();
+  const send = async (text, options) => {
+    try {
+      const sent = await api("sendMessage", msg.chat.id, text, options);
+      record.messageId = sent && sent.message_id || null;
+      return sent;
+    } catch (e) {
+      pendingLinks.delete(key);
+      if (pendingPrompts.get(promptKey) === record) pendingPrompts.delete(promptKey);
+      throw e;
+    }
+  };
   // audio-only hosts cannot return video: queue an audio job directly
   if (AUDIO.isAudioHost(url)) {
-    return api("sendMessage", msg.chat.id, "🎵 This is audio-only content, downloading as MP3...", {
+    return send("🎵 This is audio-only content, downloading as MP3...", {
       reply_markup: { inline_keyboard: [[btn("🎵 Audio only", "dl:audio:" + key)]] },
     });
   }
-  return api("sendMessage", msg.chat.id, T(msg.from.id, "quality"), {
+  return send(T(msg.from.id, "quality"), {
     
     reply_markup: isPremium(msg.from.id)
       ? { inline_keyboard: [[btn("Low · 240p", "dl:low:" + key), btn("SD · ⚡", "dl:sd:" + key), btn("HD · 🔥", "dl:hd:" + key), btn("4K · 👑", "dl:4k:" + key)], [btn("🎵 Audio only", "dl:audio:" + key)]] }
@@ -1181,6 +1205,8 @@ bot.on("callback_query", async (cb) => {
       const link = pendingLinks.get(key);
       if (!link) return answer(T(uid, "expired"), true);
       if (link.userId !== uid) return answer();
+      const promptKey = String(link.chatId) + ":" + uid;
+      if (pendingPrompts.get(promptKey) && pendingPrompts.get(promptKey).key === key) pendingPrompts.delete(promptKey);
       const reqKey = requestKey(uid, link.url);
       const existingId = activeRequests.get(reqKey);
       if (existingId && jobs.has(existingId)) {
