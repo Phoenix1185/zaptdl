@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const t = require("./i18n");
+const MEDIA = require("./media");
 
 const TOKEN = process.env.BOT_TOKEN;
 if (!TOKEN) {
@@ -877,7 +878,7 @@ async function runYtdlp(job) {
     : job.quality === "hd"
     ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
     : "best[height<=480][ext=mp4]/best[height<=480]/worst[ext=mp4]/worst";
-  const args = ["-f", fmt, "--merge-output-format", "mp4", "--no-playlist", "--newline", "--no-warnings", "--concurrent-fragments", "8", "--cookies", isTikTokUrl(job.url) ? "/home/ubuntu/secrets/tiktok_cookies_zapt.txt" : path.join(__dirname, "yt.cookies.txt"),
+  const args = ["-f", fmt, "--merge-output-format", "mp4", "--no-playlist", "--newline", "--no-warnings", "--concurrent-fragments", "8", "--embed-metadata", "--write-thumbnail", "--convert-thumbnails", "jpg", "--cookies", isTikTokUrl(job.url) ? "/home/ubuntu/secrets/tiktok_cookies_zapt.txt" : path.join(__dirname, "yt.cookies.txt"),
     "--print-to-file", "%(title)s", base + "_title.txt",
     "--print-to-file", "%(uploader)s", base + "_uploader.txt",
     "--print-to-file", "%(description)s", base + "_desc.txt",
@@ -968,7 +969,7 @@ async function runJob(job) {
     }
     const base = "zapt_" + job.id;
     const tmp = os.tmpdir();
-    const media = fs.readdirSync(tmp).filter((f) => f.startsWith(base + ".") && !/\.(part|ytdl|txt)$/.test(f));
+    const media = MEDIA.listMedia(tmp, base);
     if (job.timedOut || job.error || job.code !== 0 || !media.length) {
       // yt-dlp appends a generic "please report this issue ... yt-dlp -U" template as the LAST line,
       // so taking slice(-1) hides the real error. Grab the first ERROR: line instead.
@@ -987,8 +988,34 @@ async function runJob(job) {
     if (job.quality === "hd") job.deliveredQ = "hd";
     // SD promise: if the source only had one format, yt-dlp ignores the height filter.
     // force it: any video over 480p gets re-encoded down when SD was picked.
+    let videoProbe = null;
+    if (job.quality !== "audio" && MEDIA.VIDEO_EXT.test(file) && !job.timedOut && !job.error) {
+      try {
+        videoProbe = await MEDIA.probe(file, 30000, (p) => { job.ffprobe = p; });
+        job.ffprobe = null;
+        const normalized = file.replace(/\.[^.]+$/, "") + ".whatsapp.mp4";
+        await editCap(job, "⚙️ Preparing WhatsApp-compatible MP4...", null);
+        if (MEDIA.needsNormalize(videoProbe)) await MEDIA.normalizeVideo(file, normalized, CONVERT_TIMEOUT_MS, (p) => { job.ffmpeg = p; });
+        else await MEDIA.faststartRemux(file, normalized, CONVERT_TIMEOUT_MS, (p) => { job.ffmpeg = p; });
+        job.ffmpeg = null;
+        if (fs.existsSync(normalized) && fs.statSync(normalized).size > 0) {
+          try { fs.unlinkSync(file); } catch (e) {}
+          file = normalized;
+          size = fs.statSync(file).size;
+          videoProbe = await MEDIA.probe(file, 30000, (p) => { job.ffprobe = p; });
+          job.ffprobe = null;
+        } else throw new Error("video normalization produced no output");
+        if (job.quality === "sd") videoProbe = null;
+      } catch (e) {
+        job.ffprobe = null; job.ffmpeg = null;
+        console.error("[zapt] video compatibility processing failed job=" + job.id + ": " + e.message);
+        await dropAnim(job);
+        await api("sendMessage", chatId, T(uid, "fail", { e: "Could not prepare a WhatsApp-compatible video." }));
+        return;
+      }
+    }
     if (job.quality === "sd") console.log("[zapt] sd debug: quality=" + job.quality + " timedOut=" + !!job.timedOut + " err=" + (job.error||"none") + " code=" + job.code + " media=" + (media ? media.length : "none"));
-    if (job.quality === "sd" && !job.timedOut && !job.error) {
+    if (job.quality === "sd" && !videoProbe && !job.timedOut && !job.error) {
       try {
         const probe = spawn("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "csv=p=0", file]);
         job.ffprobe = probe;
@@ -1010,7 +1037,7 @@ async function runJob(job) {
             const ct = setTimeout(() => { console.error("[zapt] ffmpeg timed out job=" + job.id); killProc(enc); job.timedOut = true; done(1); }, CONVERT_TIMEOUT_MS);
             enc.on("close", (c) => done(c)); enc.on("error", () => done(1));
           });
-          if (fs.existsSync(out)) { try { fs.unlinkSync(file); } catch (e) {} file = out; size = fs.statSync(file).size; job.deliveredQ = "sd"; console.log("[zapt] sd downscale done:", job.id); }
+          if (fs.existsSync(out)) { try { fs.unlinkSync(file); } catch (e) {} file = out; size = fs.statSync(file).size; videoProbe = await MEDIA.probe(file, 30000); job.deliveredQ = "sd"; console.log("[zapt] sd downscale done:", job.id); }
           else console.log("[zapt] sd downscale FAILED, keeping original:", job.id);
         }
       } catch (e) { console.error("[zapt] sd downscale:", e.message); }
@@ -1032,6 +1059,7 @@ async function runJob(job) {
       return;
     }
     try {
+      const meta = readMeta(job);
       const shortName = media[0].length > 28 ? media[0].slice(0, 25) + "..." : media[0];
       await editCap(job, "📤 Uploading " + shortName + " to Telegram...", null);
       const isAudio = job.quality === "audio" || job.deliveredQ === "audio";
@@ -1042,9 +1070,19 @@ async function runJob(job) {
         const performer = audioPerformer(job, audioMeta);
         if (performer) audioOpts.performer = performer;
       }
+      let thumb = null;
+      let dimensions = {};
+      if (!isAudio && videoProbe && videoProbe.video) {
+        const thumbPath = path.join(tmp, "zapt_" + job.id + ".thumb.jpg");
+        try { await MEDIA.makeThumbnail(file, thumbPath, 30000, (p) => { job.ffmpeg = p; }); thumb = thumbPath; } catch (e) { console.error("[zapt] thumbnail failed job=" + job.id + ": " + e.message); }
+        job.ffmpeg = null;
+        dimensions = { duration: Math.max(1, Math.round(videoProbe.duration || 0)), width: Number(videoProbe.video.width) || undefined, height: Number(videoProbe.video.height) || undefined };
+      }
+      const videoOpts = { caption: richCaption(job, meta, size), supports_streaming: true, reply_markup: stripStyle(editCapKb(job.id)), parse_mode: "HTML", ...dimensions, filename: MEDIA.safeFilename(meta.title) };
+      if (thumb) videoOpts.thumb = { source: thumb, filename: "thumbnail.jpg" };
       const sent = isAudio
         ? await api("sendAudio", chatId, file, audioOpts)
-        : await api("sendVideo", chatId, file, { caption: richCaption(job, readMeta(job), size), supports_streaming: true, reply_markup: stripStyle(editCapKb(job.id)), parse_mode: "HTML" });
+        : await api("sendVideo", chatId, { source: file, filename: MEDIA.safeFilename(meta.title) }, videoOpts);
       try { const _fid = (sent && sent.video && sent.video.file_id) || (sent && sent.audio && sent.audio.file_id); if (_fid) {
         sentVideos.set(chatId + ":" + uid, { chatId, msgId: sent.message_id, fileId: _fid });
         // removed: no longer delete the user's URL message
