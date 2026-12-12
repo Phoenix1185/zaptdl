@@ -235,6 +235,8 @@ const HELP_TEXT = [
 
 // ---------- queue ----------
 const jobs = new Map(); // jobId -> job
+const activeRequests = new Map(); // user + URL -> job id; prevents duplicate selector clicks
+const requestKey = (uid, url) => String(uid) + ":" + String(url || "").trim();
 function persistJobs() {
   try {
     const live = [...jobs.values()].filter((j) => !j.cancelled && !j.done).map((j) => ({ id: j.id, chatId: j.chatId, userId: j.userId, url: j.url, quality: j.quality, premium: j.premium }));
@@ -1123,6 +1125,7 @@ async function runJob(job) {
     dropQueued(job);
     releaseSlot(job);
     jobs.delete(job.id);
+    if (job.requestKey && activeRequests.get(job.requestKey) === job.id) activeRequests.delete(job.requestKey);
     cleanupFiles(job);
     persistJobs();
   }
@@ -1178,22 +1181,32 @@ bot.on("callback_query", async (cb) => {
       const link = pendingLinks.get(key);
       if (!link) return answer(T(uid, "expired"), true);
       if (link.userId !== uid) return answer();
+      const reqKey = requestKey(uid, link.url);
+      const existingId = activeRequests.get(reqKey);
+      if (existingId && jobs.has(existingId)) {
+        pendingLinks.delete(key);
+        await answer("This link is already downloading. Please wait for it to finish.", true);
+        quiet(bot.editMessageText("⬇️ <b>Already downloading</b>", { chat_id: link.chatId, message_id: msg.message_id, parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }));
+        return;
+      }
       pendingLinks.delete(key);
-      await answer();
-      // collapse the quality selector: edit it to show the pick and drop the buttons
-      quiet(bot.editMessageText("⬇️ <b>" + quality.toUpperCase() + "</b> download started", { chat_id: link.chatId, message_id: msg.message_id, parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }));
-      // removed: no longer delete the user's URL message
-      if (!isPremium(uid)) {
+      const premium = isPremium(uid);
+      if (!premium) {
         const mine = [...jobs.values()].filter((j) => j.userId === uid && !j.done && (j.holding || j.entry) && !j.cancelled);
         if (mine.length >= 2) {
-          await quiet(bot.deleteMessage(link.chatId, msg.message_id).catch(() => {}));
-          return answer("⛔ you already have 2 downloads running or in queue. wait for one to finish, then try again.", true);
+          await answer("⛔ you already have 2 downloads running or in queue. wait for one to finish, then try again.", true);
+          quiet(bot.editMessageText("⛔ <b>Download limit reached</b>", { chat_id: link.chatId, message_id: msg.message_id, parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }));
+          return;
         }
       }
-      if (quality === "4k" && !isPremium(uid)) return answer("👑 4K downloads na Premium thing. tap /premium to unlock.", true);
+      if (quality === "4k" && !premium) return answer("👑 4K downloads na Premium thing. tap /premium to unlock.", true);
       if (isPausedFor(link.url)) return answer("⏳ request expired. pls send the link again.", true);
-      const job = { id: newKey(), chatId: link.chatId, userId: uid, url: link.url, quality: quality, premium: isPremium(uid), entry: null, holding: false, anim: null, cancelled: false, proc: null };
+      const job = { id: newKey(), chatId: link.chatId, userId: uid, url: link.url, quality: quality, premium: premium, requestKey: reqKey, entry: null, holding: false, anim: null, cancelled: false, proc: null };
+      activeRequests.set(reqKey, job.id);
       jobs.set(job.id, job);
+      await answer();
+      // collapse the quality selector after the request has been reserved atomically
+      quiet(bot.editMessageText("⬇️ <b>" + quality.toUpperCase() + "</b> download started", { chat_id: link.chatId, message_id: msg.message_id, parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }));
       return runJob(job);
     }
     if (data.startsWith("cx:")) {
