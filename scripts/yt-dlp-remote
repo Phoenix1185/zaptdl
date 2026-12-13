@@ -15,6 +15,7 @@ REMOTE_HOST="${ZAPTDL_YT_REMOTE_HOST:-}"
 REMOTE_BIN="${ZAPTDL_YT_REMOTE_BIN:-yt-dlp}"
 COOKIE_SOURCE_PATH="${ZAPTDL_YT_COOKIE_FILE:-/home/ubuntu/zaptdl/yt.cookies.txt}"
 CONNECT_TIMEOUT="${ZAPTDL_YT_REMOTE_CONNECT_TIMEOUT:-8}"
+SSH_KEY="${ZAPTDL_YT_REMOTE_SSH_KEY:-}"
 
 if [[ ! "$REMOTE_HOST" =~ ^[[:alnum:]_.-]+@[[:alnum:].-]+$ ]]; then
   echo "yt-dlp-remote: configure a valid ZAPTDL_YT_REMOTE_HOST in $CONFIG_FILE" >&2
@@ -48,6 +49,10 @@ done
 
 SSH=(ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o "ConnectTimeout=$CONNECT_TIMEOUT")
 SCP=(scp -q -o StrictHostKeyChecking=no -o BatchMode=yes -o "ConnectTimeout=$CONNECT_TIMEOUT")
+if [[ -n "$SSH_KEY" ]]; then
+  SSH+=( -i "$SSH_KEY" )
+  SCP+=( -i "$SSH_KEY" )
+fi
 REMOTE_READY=0
 
 cleanup() {
