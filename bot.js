@@ -1056,7 +1056,6 @@ async function runJob(job) {
           videoProbe = await MEDIA.probe(file, 30000, (p) => { job.ffprobe = p; });
           job.ffprobe = null;
         } else throw new Error("video normalization produced no output");
-        if (job.quality === "sd") videoProbe = null;
       } catch (e) {
         job.ffprobe = null; job.ffmpeg = null;
         console.error("[zapt] video compatibility processing failed job=" + job.id + ": " + e.message);
@@ -1080,7 +1079,7 @@ async function runJob(job) {
           await editCap(job, "\u2699\uFE0F Optimizing to SD (480p)...", null);
           const out = file.replace(/\.\w+$/, "") + "_sd.mp4";
           await new Promise((res) => {
-            const enc = spawn("ffmpeg", ["-y", "-i", file, "-vf", "scale=-2:min(480\\,ih)", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-c:a", "copy", out]);
+            const enc = spawn("ffmpeg", ["-y", "-i", file, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:min(480\\,ih)", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-c:a", "copy", "-map_metadata", "0", "-movflags", "+faststart", out]);
             job.ffmpeg = enc;
             enc.stderr.on("data", () => {}); // drain: unread stderr blocks ffmpeg forever
             let r = false;
