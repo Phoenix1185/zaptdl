@@ -1129,11 +1129,12 @@ async function runJob(job) {
         job.ffmpeg = null;
         dimensions = { duration: Math.max(1, Math.round(videoProbe.duration || 0)), width: Number(videoProbe.video.width) || undefined, height: Number(videoProbe.video.height) || undefined };
       }
-      const videoOpts = { caption: richCaption(job, meta, size), supports_streaming: true, reply_markup: stripStyle(editCapKb(job.id)), parse_mode: "HTML", ...dimensions, filename: MEDIA.safeFilename(meta.title) };
-      if (thumb) videoOpts.thumb = { source: thumb, filename: "thumbnail.jpg" };
+      const videoOpts = { caption: richCaption(job, meta, size), supports_streaming: true, reply_markup: stripStyle(editCapKb(job.id)), parse_mode: "HTML", ...dimensions };
+      // node-telegram-bot-api expects thumb as a path/string and video filename in fileOptions.
+      if (thumb) videoOpts.thumb = thumb;
       const sent = isAudio
         ? await api("sendAudio", chatId, file, audioOpts)
-        : await api("sendVideo", chatId, { source: file, filename: MEDIA.safeFilename(meta.title) }, videoOpts);
+        : await api("sendVideo", chatId, file, videoOpts, { filename: MEDIA.safeFilename(meta.title), contentType: "video/mp4" });
       try { const _fid = (sent && sent.video && sent.video.file_id) || (sent && sent.audio && sent.audio.file_id); if (_fid) {
         sentVideos.set(chatId + ":" + uid, { chatId, msgId: sent.message_id, fileId: _fid });
         // removed: no longer delete the user's URL message
