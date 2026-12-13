@@ -665,12 +665,17 @@ async function forwardTicket(msg) {
 async function askQuality(msg, url) {
   const promptKey = String(msg.chat.id) + ":" + String(msg.from.id);
   const previous = pendingPrompts.get(promptKey);
+  const normalizedUrl = String(url || "").trim();
   if (previous) {
+    if (String(previous.url || "").trim() === normalizedUrl && previous.promise) return previous.promise;
+    if (previous.promise && !previous.messageId) {
+      try { await previous.promise; } catch (e) {}
+    }
     pendingLinks.delete(previous.key);
     if (previous.messageId) quiet(bot.deleteMessage(msg.chat.id, previous.messageId));
   }
   const key = newKey();
-  const record = { key, url, userId: String(msg.from.id), chatId: msg.chat.id, messageId: null };
+  const record = { key, url: normalizedUrl, userId: String(msg.from.id), chatId: msg.chat.id, messageId: null, promise: null };
   pendingLinks.set(key, record);
   pendingPrompts.set(promptKey, record);
   const expire = setTimeout(() => {
@@ -690,17 +695,19 @@ async function askQuality(msg, url) {
     }
   };
   // audio-only hosts cannot return video: queue an audio job directly
-  if (AUDIO.isAudioHost(url)) {
-    return send("🎵 This is audio-only content, downloading as MP3...", {
+  if (AUDIO.isAudioHost(normalizedUrl)) {
+    record.promise = send("🎵 This is audio-only content, downloading as MP3...", {
       reply_markup: { inline_keyboard: [[btn("🎵 Audio only", "dl:audio:" + key)]] },
     });
+    return record.promise;
   }
-  return send(T(msg.from.id, "quality"), {
+  record.promise = send(T(msg.from.id, "quality"), {
     
     reply_markup: isPremium(msg.from.id)
       ? { inline_keyboard: [[btn("Low · 240p", "dl:low:" + key), btn("SD · ⚡", "dl:sd:" + key), btn("HD · 🔥", "dl:hd:" + key), btn("4K · 👑", "dl:4k:" + key)], [btn("🎵 Audio only", "dl:audio:" + key)]] }
       : { inline_keyboard: [[btn("Low · 240p", "dl:low:" + key), btn("SD · ⚡", "dl:sd:" + key), btn("HD · 🔥", "dl:hd:" + key)], [btn("🎵 Audio only", "dl:audio:" + key)]] },
   });
+  return record.promise;
 }
 
 // ---------- bot profile (About) ----------
